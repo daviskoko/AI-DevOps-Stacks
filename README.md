@@ -79,6 +79,11 @@ docker-compose up -d --build
 
 ---
 
+## Link to article
+- LinkedIn: https://www.linkedin.com/pulse/my-new-ai-devops-stack-from-monitoring-autonomous-godswill-koko-jpdrf
+
+---
+
 ## Architecture Overview
 
 ┌──────────────────────────┐
