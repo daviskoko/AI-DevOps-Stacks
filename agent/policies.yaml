@@ -1,0 +1,7 @@
+allowed_actions:
+  - scale_up
+  - scale_down
+
+commands:
+  scale_up: "echo Scaling up containers..."
+  scale_down: "echo Scaling down containers..."
