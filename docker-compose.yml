@@ -2,7 +2,9 @@ version: "3.9"
 
 services:
   prometheus:
-    image: prom/prometheus:latest
+    # Pinned: ":latest" breaks reproducibility and can silently change scrape/query
+    # behavior (or config-file compatibility) on an unrelated rebuild.
+    image: prom/prometheus:v3.1.0
     container_name: prometheus
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
@@ -16,6 +18,12 @@ services:
       - '--web.console.templates=/etc/prometheus/consoles'
       - '--storage.tsdb.retention.time=200h'
       - '--web.enable-lifecycle'
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9090/-/healthy"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
     networks:
       - monitoring
 
@@ -23,35 +31,60 @@ services:
     build: ./haystack
     container_name: haystack
     depends_on:
-      - prometheus
+      prometheus:
+        condition: service_healthy
     environment:
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - GEMINI_API_KEY=${GEMINI_API_KEY}
-      - PROMETHEUS_API=http://localhost:9090
+      # Use the Compose service name, not localhost: inside the Compose network
+      # "localhost" is the container itself, not the sibling Prometheus container.
+      - PROMETHEUS_API=http://prometheus:9090
     ports:
       - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0) if urllib.request.urlopen('http://localhost:8000/health', timeout=3).status == 200 else sys.exit(1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - monitoring
 
   agent:
     build: ./agent
     container_name: ai_agent
     depends_on:
-      - prometheus
-      - haystack
+      prometheus:
+        condition: service_healthy
+      haystack:
+        condition: service_healthy
     environment:
       - AI_PROVIDER=${AI_PROVIDER}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o}
       - GEMINI_API_KEY=${GEMINI_API_KEY}
-      - PROMETHEUS_API=http://localhost:9090
-      - HAYSTACK_API=http://localhost:8000
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-2.5-flash}
+      # Sibling containers are reached by service name on the shared network.
+      - PROMETHEUS_API=http://prometheus:9090
+      - HAYSTACK_API=http://haystack:8000
       - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL}
+      # Decision-loop tuning (see .env.example for meanings).
+      - POLL_INTERVAL_SECONDS=${POLL_INTERVAL_SECONDS:-30}
+      - CONFIRM_CYCLES=${CONFIRM_CYCLES:-2}
+      - DECISION_HISTORY_SIZE=${DECISION_HISTORY_SIZE:-5}
+      - SCALING_COOLDOWN_SECONDS=${SCALING_COOLDOWN_SECONDS:-300}
+      - MIN_CONFIDENCE=${MIN_CONFIDENCE:-0.6}
+      - SLACK_HEARTBEAT_SECONDS=${SLACK_HEARTBEAT_SECONDS:-3600}
+      - MAX_RETRIES=${MAX_RETRIES:-3}
     volumes:
       - ./agent:/app
     networks:
       - monitoring
     restart: unless-stopped
-  
+
   cadvisor:
-    image: gcr.io/cadvisor/cadvisor:latest
+    # Pinned: ":latest" breaks reproducibility and can silently change behavior on rebuild.
+    image: gcr.io/cadvisor/cadvisor:v0.49.1
     container_name: cadvisor
     ports:
       - "8080:8080"
@@ -66,18 +99,20 @@ services:
     restart: unless-stopped
     networks:
       - monitoring
-  
+
   node-exporter:
-    image: prom/node-exporter:latest
+    # Pinned: ":latest" breaks reproducibility and can silently change behavior on rebuild.
+    image: prom/node-exporter:v1.8.2
     container_name: node-exporter
     ports:
       - "9100:9100"
     restart: unless-stopped
     networks:
       - monitoring
-  
+
   grafana:
-    image: grafana/grafana:latest
+    # Pinned: ":latest" breaks reproducibility and can silently change behavior on rebuild.
+    image: grafana/grafana:11.4.0
     container_name: grafana
     ports:
       - "3000:3000"
@@ -89,8 +124,17 @@ services:
       - grafana_data:/var/lib/grafana
       - ./grafana/provisioning:/etc/grafana/provisioning
     depends_on:
-      - prometheus
+      prometheus:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
     restart: unless-stopped
+    networks:
+      - monitoring
 
 volumes:
   prometheus_data:

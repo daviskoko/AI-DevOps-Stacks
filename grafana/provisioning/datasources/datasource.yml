@@ -4,5 +4,7 @@ datasources:
   - name: Prometheus
     type: prometheus
     access: proxy
-    url: http://localhost:9090
+    # Resolve the Prometheus container by its Compose service name on the
+    # shared "monitoring" network; "localhost" would be the Grafana container.
+    url: http://prometheus:9090
     isDefault: true

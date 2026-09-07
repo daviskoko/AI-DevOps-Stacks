@@ -2,3 +2,4 @@ requests
 openai
 google-generativeai
 pyyaml
+jsonschema

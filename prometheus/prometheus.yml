@@ -6,6 +6,7 @@ global:
 scrape_configs:
   - job_name: 'prometheus'
     static_configs:
+      # 'localhost' is correct here: Prometheus scrapes its own metrics endpoint.
       - targets: ['localhost:9090']
   
   - job_name: 'cadvisor'
@@ -19,7 +20,8 @@ scrape_configs:
     
   - job_name: 'haystack'
     static_configs:
-      - targets: ['localhost:8000']
+      # Reach the sibling container by its Compose service name, not localhost.
+      - targets: ['haystack:8000']
     metrics_path: /metrics
     scrape_interval: 10s
 
