@@ -261,27 +261,32 @@ def execute_action(
     snapshot (metrics, reasoning, confidence, audit_ref) for the PR body / logs.
     """
     _ref = (context or {}).get("audit_ref")
+    _model = (context or {}).get("model")  # LLM model behind this decision
 
     # 1. Policy: fail closed.
     try:
         policy = load_policies()
     except PolicyError as exc:
         logger.error("policy error, no action taken: %s", exc)
-        audit.record_execution(action, mode="none", outcome="error", error=str(exc), ref=_ref)
+        audit.record_execution(
+            action, mode="none", outcome="error", error=str(exc), ref=_ref, model=_model
+        )
         return ExecutionResult(action, "error", message=f"policy error: {exc}")
 
     # 2. Allow-list (kept from the original).
     if action not in policy["allowed_actions"]:
         msg = f"action {action!r} is not in allowed_actions; refusing"
         logger.warning(msg)
-        audit.record_execution(action, mode="none", outcome="blocked_policy", error=msg, ref=_ref)
+        audit.record_execution(
+            action, mode="none", outcome="blocked_policy", error=msg, ref=_ref, model=_model
+        )
         return ExecutionResult(action, "blocked_policy", message=msg)
 
     cfg = policy["actions"][action]
 
     # 2b. GitOps mode: propose a PR instead of touching the running system.
     if _action_mode(cfg) == "gitops":
-        return _execute_gitops(action, cfg, policy, quantity, context, _ref)
+        return _execute_gitops(action, cfg, policy, quantity, context, _ref, _model)
 
     backend = BACKENDS[policy.get("backend", "demo")]
 
@@ -290,7 +295,9 @@ def execute_action(
         argv, resolved_qty, detail = backend.build(action, cfg, policy, quantity)
     except PolicyError as exc:
         logger.error("policy error building command for %s: %s", action, exc)
-        audit.record_execution(action, mode="none", outcome="error", error=str(exc), ref=_ref)
+        audit.record_execution(
+            action, mode="none", outcome="error", error=str(exc), ref=_ref, model=_model
+        )
         return ExecutionResult(action, "error", message=f"policy error: {exc}")
 
     if quantity is not None and resolved_qty is not None and int(quantity) != resolved_qty:
@@ -316,6 +323,7 @@ def execute_action(
             command=argv,
             approved_by=approved_by,
             ref=_ref,
+            model=_model,
         )
         return ExecutionResult(
             action, "dry_run", mode="dry_run", command=argv, quantity=resolved_qty, message=msg
@@ -344,6 +352,7 @@ def execute_action(
             quantity=resolved_qty,
             command=argv,
             ref=_ref,
+            model=_model,
         )
         msg = f"action {action!r} queued for approval (id {rec['id']})"
         logger.info(msg)
@@ -374,6 +383,7 @@ def execute_action(
             approved_by=approved_by,
             error=msg,
             ref=_ref,
+            model=_model,
         )
         return ExecutionResult(
             action,
@@ -414,6 +424,7 @@ def execute_action(
             approved_by=approved_by,
             error=msg,
             ref=_ref,
+            model=_model,
         )
         return ExecutionResult(
             action,
@@ -437,6 +448,7 @@ def execute_action(
             approved_by=approved_by,
             error=str(exc),
             ref=_ref,
+            model=_model,
         )
         return ExecutionResult(
             action,
@@ -462,6 +474,7 @@ def execute_action(
         approved_by=approved_by,
         error=None if outcome == "executed" else f"exit code {proc.returncode}",
         ref=_ref,
+        model=_model,
     )
 
     if outcome == "executed" and backend.name == "docker" and resolved_qty is not None:
@@ -491,12 +504,14 @@ def execute_action(
 # GitOps mode -- propose a pull request instead of touching running infra.
 # Never auto-merges. Fails closed (log + Slack + no action) on any problem.
 # --------------------------------------------------------------------------- #
-def _execute_gitops(action, cfg, policy, quantity, context, ref) -> ExecutionResult:
+def _execute_gitops(action, cfg, policy, quantity, context, ref, model) -> ExecutionResult:
     service = policy.get("target_service")
     if not isinstance(service, str) or not service:
         msg = "gitops mode requires a string 'target_service' in the policy"
         logger.error(msg)
-        audit.record_execution(action, mode="gitops", outcome="error", error=msg, ref=ref)
+        audit.record_execution(
+            action, mode="gitops", outcome="error", error=msg, ref=ref, model=model
+        )
         notify(
             f":warning: GitOps remediation could not be proposed: {msg}",
             subject="AI DevOps Agent - GitOps remediation failed",
@@ -526,6 +541,7 @@ def _execute_gitops(action, cfg, policy, quantity, context, ref) -> ExecutionRes
             outcome="dry_run",
             command=[f"gitops:{service}"],
             ref=ref,
+            model=model,
         )
         return ExecutionResult(action, "dry_run", mode="gitops", message=msg)
 
@@ -544,6 +560,7 @@ def _execute_gitops(action, cfg, policy, quantity, context, ref) -> ExecutionRes
             command=[f"gitops:{service}"],
             error=msg,
             ref=ref,
+            model=model,
         )
         return ExecutionResult(action, "rate_limited", mode="gitops", message=msg)
 
@@ -575,6 +592,7 @@ def _execute_gitops(action, cfg, policy, quantity, context, ref) -> ExecutionRes
             command=[f"gitops:{service}"],
             error=str(exc),
             ref=ref,
+            model=model,
         )
         notify(
             f":warning: GitOps remediation could not be proposed for `{service}`: {exc}",
@@ -592,6 +610,7 @@ def _execute_gitops(action, cfg, policy, quantity, context, ref) -> ExecutionRes
         stdout=result.pr_url or "",
         error=None if audit_outcome != "error" else result.message,
         ref=ref,
+        model=model,
     )
 
     if result.outcome in ("pr_opened", "pr_updated"):

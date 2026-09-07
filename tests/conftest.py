@@ -21,9 +21,10 @@ for _sub in ("agent", "haystack"):
         sys.path.insert(0, _p)
 
 # Harmless defaults so importing the modules never needs a real credential and
-# never reaches out to anything.
+# never reaches out to anything. AI_MODEL resolves to the openai provider
+# offline (LiteLLM's static model map); litellm.completion is mocked in tests.
+os.environ.setdefault("AI_MODEL", "gpt-4o")
 os.environ.setdefault("OPENAI_API_KEY", "test-key-not-real")
-os.environ.setdefault("AI_PROVIDER", "openai")
 os.environ.setdefault("AGENT_DRY_RUN", "true")
 os.environ.setdefault("SLACK_WEBHOOK_URL", "")
 os.environ.setdefault("NOTIFY_CHANNELS", "slack")

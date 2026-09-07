@@ -83,7 +83,8 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             stderr      TEXT DEFAULT '',
             approved_by TEXT,
             error       TEXT,
-            ref         TEXT              -- decision correlation id (links PRs, logs)
+            ref         TEXT,             -- decision correlation id (links PRs, logs)
+            model       TEXT              -- LLM model that produced the decision acted on
         );
         CREATE INDEX IF NOT EXISTS ix_executions_ts ON executions(ts);
         CREATE INDEX IF NOT EXISTS ix_executions_ref ON executions(ref);
@@ -106,11 +107,13 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         );
         """
     )
-    # Migration: add `ref` to executions tables created before it existed.
+    # Migration: add columns to executions tables created before they existed.
     cols = {row["name"] for row in conn.execute("PRAGMA table_info(executions)")}
     if "ref" not in cols:
         conn.execute("ALTER TABLE executions ADD COLUMN ref TEXT")
         conn.execute("CREATE INDEX IF NOT EXISTS ix_executions_ref ON executions(ref)")
+    if "model" not in cols:
+        conn.execute("ALTER TABLE executions ADD COLUMN model TEXT")
 
 
 def _clip(s, n=10000):
@@ -136,6 +139,7 @@ def record_execution(
     approved_by=None,
     error=None,
     ref=None,
+    model=None,
 ) -> None:
     if outcome not in OUTCOMES:
         outcome = "error"
@@ -144,8 +148,8 @@ def record_execution(
         conn.execute(
             """INSERT INTO executions
                  (ts, action, mode, outcome, quantity, command, exit_code,
-                  stdout, stderr, approved_by, error, ref)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                  stdout, stderr, approved_by, error, ref, model)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 utcnow_iso(),
                 action,
@@ -159,6 +163,7 @@ def record_execution(
                 approved_by,
                 error,
                 ref,
+                model,
             ),
         )
 
@@ -214,7 +219,7 @@ def pending_approval_count() -> int:
         return int(row["n"])
 
 
-def recent_executions(limit=20, action=None, since_iso=None, ref=None):
+def recent_executions(limit=20, action=None, since_iso=None, ref=None, model=None):
     q = "SELECT * FROM executions"
     clauses, args = [], []
     if action:
@@ -226,6 +231,9 @@ def recent_executions(limit=20, action=None, since_iso=None, ref=None):
     if ref:
         clauses.append("ref = ?")
         args.append(ref)
+    if model:
+        clauses.append("model = ?")
+        args.append(model)
     if clauses:
         q += " WHERE " + " AND ".join(clauses)
     q += " ORDER BY id DESC LIMIT ?"
@@ -250,7 +258,7 @@ def parse_since(s):
 # CLI / HTTP
 # --------------------------------------------------------------------------- #
 def _cmd_recent(args) -> int:
-    rows = recent_executions(args.limit, args.action, parse_since(args.since), args.ref)
+    rows = recent_executions(args.limit, args.action, parse_since(args.since), args.ref, args.model)
     if args.json:
         print(json.dumps(rows, indent=2))
         return 0
@@ -258,13 +266,14 @@ def _cmd_recent(args) -> int:
         print("(no executions recorded)")
         return 0
     print(
-        f"{'timestamp':<27}  {'action':<10}  {'mode':<7}  {'outcome':<17}  " f"{'exit':<4}  command"
+        f"{'timestamp':<27}  {'action':<10}  {'mode':<7}  {'outcome':<17}  "
+        f"{'model':<24}  {'exit':<4}  command"
     )
     for r in rows:
         print(
             f"{r['ts']:<27}  {r['action']:<10}  {r['mode']:<7}  "
-            f"{r['outcome']:<17}  {str(r['exit_code']):<4}  "
-            f"{(r['command'] or '')[:70]}"
+            f"{r['outcome']:<17}  {str(r.get('model') or '-'):<24}  "
+            f"{str(r['exit_code']):<4}  {(r['command'] or '')[:60]}"
         )
     return 0
 
@@ -294,6 +303,7 @@ def _cmd_serve(args) -> int:
                         qs.get("action", [None])[0],
                         parse_since(qs.get("since", [None])[0]),
                         qs.get("ref", [None])[0],
+                        qs.get("model", [None])[0],
                     ),
                 )
             elif u.path == "/approvals":
@@ -331,6 +341,7 @@ def main(argv=None) -> int:
     r.add_argument("--action", default=None)
     r.add_argument("--since", default=None, help="ISO time or shorthand: 30m, 2h, 1d")
     r.add_argument("--ref", default=None, help="filter by decision correlation id")
+    r.add_argument("--model", default=None, help="filter by the LLM model that decided")
     r.add_argument("--json", action="store_true")
     r.set_defaults(func=_cmd_recent)
 

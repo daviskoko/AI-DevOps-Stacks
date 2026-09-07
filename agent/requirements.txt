@@ -1,6 +1,5 @@
 requests
-openai
-google-generativeai
+litellm
 pyyaml
 jsonschema
 prometheus-client

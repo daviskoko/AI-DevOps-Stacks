@@ -63,11 +63,19 @@ services:
       haystack:
         condition: service_healthy
     environment:
-      - AI_PROVIDER=${AI_PROVIDER}
-      - OPENAI_API_KEY=${OPENAI_API_KEY}
-      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o}
-      - GEMINI_API_KEY=${GEMINI_API_KEY}
-      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-2.5-flash}
+      # LLM provider via LiteLLM. Provider is chosen by the model string; set
+      # only the key for the provider(s) you use. Bad/missing AI_MODEL => the
+      # agent exits at startup with a clear error.
+      - AI_MODEL=${AI_MODEL:-gpt-4o}
+      - AI_FALLBACK_MODEL=${AI_FALLBACK_MODEL:-}
+      - AI_STRUCTURED_MODE=${AI_STRUCTURED_MODE:-auto}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY:-}
+      # Ollama runs on the host, not in this container - "localhost" here is the
+      # container. Point at the Docker host (e.g. http://host.docker.internal:11434).
+      - OLLAMA_API_BASE=${OLLAMA_API_BASE:-}
       # Sibling containers are reached by service name on the shared network.
       - PROMETHEUS_API=http://prometheus:9090
       - HAYSTACK_API=http://haystack:8000
