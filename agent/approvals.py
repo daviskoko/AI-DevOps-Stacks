@@ -12,10 +12,10 @@ plain Slack message tells an operator how to approve it from the CLI:
 `approve` runs the action immediately (subject to the same rate-limit and
 in-code bound checks as any other execution).
 """
+
 import argparse
 import getpass
 import json
-import sys
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -32,7 +32,9 @@ def expire_stale() -> None:
     with audit.connection() as conn:
         conn.execute(
             "UPDATE approvals SET status = 'expired' "
-            "WHERE status = 'pending' AND expires_at < ?", (audit.utcnow_iso(),))
+            "WHERE status = 'pending' AND expires_at < ?",
+            (audit.utcnow_iso(),),
+        )
 
 
 def find_open_pending(action):
@@ -41,7 +43,9 @@ def find_open_pending(action):
     with audit.connection() as conn:
         row = conn.execute(
             "SELECT * FROM approvals WHERE action = ? AND status = 'pending' "
-            "ORDER BY ts_requested DESC LIMIT 1", (action,)).fetchone()
+            "ORDER BY ts_requested DESC LIMIT 1",
+            (action,),
+        ).fetchone()
         return dict(row) if row else None
 
 
@@ -54,22 +58,31 @@ def create_pending(action, command, quantity=None, ttl_seconds=DEFAULT_TTL_SECON
             "INSERT INTO approvals "
             "(id, ts_requested, action, quantity, command, status, expires_at) "
             "VALUES (?, ?, ?, ?, ?, 'pending', ?)",
-            (approval_id, audit.utcnow_iso(), action, quantity, cmd_text, expires_at))
-    return {"id": approval_id, "action": action, "command": cmd_text,
-            "quantity": quantity, "expires_at": expires_at}
+            (approval_id, audit.utcnow_iso(), action, quantity, cmd_text, expires_at),
+        )
+    return {
+        "id": approval_id,
+        "action": action,
+        "command": cmd_text,
+        "quantity": quantity,
+        "expires_at": expires_at,
+    }
 
 
 def get(approval_id):
     with audit.connection() as conn:
-        row = conn.execute(
-            "SELECT * FROM approvals WHERE id = ?", (approval_id,)).fetchone()
+        row = conn.execute("SELECT * FROM approvals WHERE id = ?", (approval_id,)).fetchone()
         return dict(row) if row else None
 
 
 def list_all(limit=50):
     with audit.connection() as conn:
-        return [dict(r) for r in conn.execute(
-            "SELECT * FROM approvals ORDER BY ts_requested DESC LIMIT ?", (int(limit),))]
+        return [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM approvals ORDER BY ts_requested DESC LIMIT ?", (int(limit),)
+            )
+        ]
 
 
 def _decide(approval_id, status, by):
@@ -81,8 +94,9 @@ def _decide(approval_id, status, by):
         return row, f"approval {approval_id} is already '{row['status']}'"
     with audit.connection() as conn:
         conn.execute(
-            "UPDATE approvals SET status = ?, ts_decided = ?, decided_by = ? "
-            "WHERE id = ?", (status, audit.utcnow_iso(), by, approval_id))
+            "UPDATE approvals SET status = ?, ts_decided = ?, decided_by = ? " "WHERE id = ?",
+            (status, audit.utcnow_iso(), by, approval_id),
+        )
     row.update(status=status, decided_by=by)
     return row, None
 
@@ -92,11 +106,11 @@ def approve(approval_id, by):
     if err:
         return {"ok": False, "error": err, "approval": row}
     import executor  # lazy import: avoids an executor <-> approvals import cycle
+
     result = executor.execute_action(
-        row["action"], quantity=row["quantity"],
-        approved_by=by, _approval_id=approval_id)
-    return {"ok": result.outcome == "executed", "approval": row,
-            "execution": result.as_dict()}
+        row["action"], quantity=row["quantity"], approved_by=by, _approval_id=approval_id
+    )
+    return {"ok": result.outcome == "executed", "approval": row, "execution": result.as_dict()}
 
 
 def deny(approval_id, by):
@@ -115,12 +129,16 @@ def _cmd_list(args) -> int:
     if not rows:
         print("(no approvals on record)")
         return 0
-    print(f"{'id':<12}  {'action':<10}  {'status':<9}  {'requested':<27}  "
-          f"{'decided_by':<12}  command")
+    print(
+        f"{'id':<12}  {'action':<10}  {'status':<9}  {'requested':<27}  "
+        f"{'decided_by':<12}  command"
+    )
     for r in rows:
-        print(f"{r['id']:<12}  {r['action']:<10}  {r['status']:<9}  "
-              f"{r['ts_requested']:<27}  {(r['decided_by'] or ''):<12}  "
-              f"{r['command'][:60]}")
+        print(
+            f"{r['id']:<12}  {r['action']:<10}  {r['status']:<9}  "
+            f"{r['ts_requested']:<27}  {(r['decided_by'] or ''):<12}  "
+            f"{r['command'][:60]}"
+        )
     return 0
 
 

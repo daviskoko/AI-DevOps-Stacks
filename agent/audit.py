@@ -11,11 +11,11 @@ Read-only CLI / HTTP:
     python agent/audit.py serve --host 127.0.0.1 --port 8787
         # GET /executions?limit=&action=   GET /approvals   (read-only)
 """
+
 import argparse
 import json
 import os
 import sqlite3
-import sys
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -24,13 +24,13 @@ DEFAULT_DB_PATH = Path(__file__).with_name("data") / "agent_audit.db"
 
 # Outcomes recorded in the `executions` table.
 OUTCOMES = (
-    "executed",           # ran live, exit 0
-    "dry_run",            # AGENT_DRY_RUN active, nothing executed
+    "executed",  # ran live, exit 0
+    "dry_run",  # AGENT_DRY_RUN active, nothing executed
     "awaiting_approval",  # queued for human sign-off
-    "rate_limited",       # per-hour cap reached
-    "blocked_policy",     # action not in allowed_actions
-    "timeout",            # command killed after AGENT_ACTION_TIMEOUT
-    "error",              # policy error, launch failure, or non-zero exit
+    "rate_limited",  # per-hour cap reached
+    "blocked_policy",  # action not in allowed_actions
+    "timeout",  # command killed after AGENT_ACTION_TIMEOUT
+    "error",  # policy error, launch failure, or non-zero exit
 )
 
 
@@ -112,9 +112,19 @@ def _clip(s, n=10000):
 # --------------------------------------------------------------------------- #
 # Writers
 # --------------------------------------------------------------------------- #
-def record_execution(action, *, mode, outcome, quantity=None, command=None,
-                     exit_code=None, stdout="", stderr="", approved_by=None,
-                     error=None) -> None:
+def record_execution(
+    action,
+    *,
+    mode,
+    outcome,
+    quantity=None,
+    command=None,
+    exit_code=None,
+    stdout="",
+    stderr="",
+    approved_by=None,
+    error=None,
+) -> None:
     if outcome not in OUTCOMES:
         outcome = "error"
     cmd_text = " ".join(command) if isinstance(command, (list, tuple)) else command
@@ -124,8 +134,19 @@ def record_execution(action, *, mode, outcome, quantity=None, command=None,
                  (ts, action, mode, outcome, quantity, command, exit_code,
                   stdout, stderr, approved_by, error)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (utcnow_iso(), action, mode, outcome, quantity, cmd_text, exit_code,
-             _clip(stdout), _clip(stderr), approved_by, error),
+            (
+                utcnow_iso(),
+                action,
+                mode,
+                outcome,
+                quantity,
+                cmd_text,
+                exit_code,
+                _clip(stdout),
+                _clip(stderr),
+                approved_by,
+                error,
+            ),
         )
 
 
@@ -152,8 +173,18 @@ def executed_count_since(seconds: int) -> int:
     cutoff = (datetime.now(timezone.utc) - timedelta(seconds=seconds)).isoformat()
     with connection() as conn:
         row = conn.execute(
-            "SELECT COUNT(*) AS n FROM executions "
-            "WHERE outcome = 'executed' AND ts >= ?", (cutoff,)
+            "SELECT COUNT(*) AS n FROM executions " "WHERE outcome = 'executed' AND ts >= ?",
+            (cutoff,),
+        ).fetchone()
+        return int(row["n"])
+
+
+def pending_approval_count() -> int:
+    """Approvals still waiting for a human decision (not yet expired)."""
+    with connection() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS n FROM approvals " "WHERE status = 'pending' AND expires_at >= ?",
+            (utcnow_iso(),),
         ).fetchone()
         return int(row["n"])
 
@@ -198,12 +229,15 @@ def _cmd_recent(args) -> int:
     if not rows:
         print("(no executions recorded)")
         return 0
-    print(f"{'timestamp':<27}  {'action':<10}  {'mode':<7}  {'outcome':<17}  "
-          f"{'exit':<4}  command")
+    print(
+        f"{'timestamp':<27}  {'action':<10}  {'mode':<7}  {'outcome':<17}  " f"{'exit':<4}  command"
+    )
     for r in rows:
-        print(f"{r['ts']:<27}  {r['action']:<10}  {r['mode']:<7}  "
-              f"{r['outcome']:<17}  {str(r['exit_code']):<4}  "
-              f"{(r['command'] or '')[:70]}")
+        print(
+            f"{r['ts']:<27}  {r['action']:<10}  {r['mode']:<7}  "
+            f"{r['outcome']:<17}  {str(r['exit_code']):<4}  "
+            f"{(r['command'] or '')[:70]}"
+        )
     return 0
 
 
@@ -225,11 +259,15 @@ def _cmd_serve(args) -> int:
             qs = parse_qs(u.query)
             limit = int(qs.get("limit", ["20"])[0])
             if u.path == "/executions":
-                self._send(200, recent_executions(
-                    limit, qs.get("action", [None])[0],
-                    parse_since(qs.get("since", [None])[0])))
+                self._send(
+                    200,
+                    recent_executions(
+                        limit, qs.get("action", [None])[0], parse_since(qs.get("since", [None])[0])
+                    ),
+                )
             elif u.path == "/approvals":
                 import approvals
+
                 self._send(200, approvals.list_all(limit))
             elif u.path in ("/", "/health"):
                 self._send(200, {"ok": True, "db": str(db_path())})

@@ -7,9 +7,13 @@ password regularly - see SECURITY.md.
 Selected via NOTIFY_CHANNELS (see agent/notifier/__init__.py); not used unless
 listed there or reached as the Slack fallback.
 """
+
+import logging
 import os
 import smtplib
 from email.mime.text import MIMEText
+
+logger = logging.getLogger("agent.notifier.email")
 
 SMTP_HOST = os.getenv("EMAIL_SMTP_HOST", "smtp.gmail.com")
 SMTP_PORT = int(os.getenv("EMAIL_SMTP_PORT", "465"))
@@ -25,7 +29,7 @@ def send_email(subject, body):
     recipient = os.getenv("EMAIL_RECIPIENT")
     password = os.getenv("EMAIL_PASSWORD")
     if not all([sender, recipient, password]):
-        print("Email environment variables not set.")
+        logger.info("Email env vars not set; skipping email notification")
         return
 
     msg = MIMEText(body)

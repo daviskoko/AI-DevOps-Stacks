@@ -42,6 +42,7 @@ services:
       # When set, /metrics/context requires the X-API-Key header. Unset => open
       # (demo only); the service logs a warning at startup.
       - HAYSTACK_API_KEY=${HAYSTACK_API_KEY:-}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
     ports:
       - "8000:8000"
     healthcheck:
@@ -91,6 +92,12 @@ services:
       - MIN_CONFIDENCE=${MIN_CONFIDENCE:-0.6}
       - SLACK_HEARTBEAT_SECONDS=${SLACK_HEARTBEAT_SECONDS:-3600}
       - MAX_RETRIES=${MAX_RETRIES:-3}
+      # Self-observability: the agent's own Prometheus metrics (scraped by the
+      # 'agent' job in prometheus/prometheus.yml).
+      - AGENT_METRICS_PORT=${AGENT_METRICS_PORT:-8001}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+    ports:
+      - "8001:8001"
     volumes:
       - ./agent:/app
     networks:

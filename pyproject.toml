@@ -1,0 +1,21 @@
+[tool.black]
+line-length = 100
+target-version = ["py311"]
+extend-exclude = "agent/data"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = ["agent/data"]
+
+[tool.ruff.lint]
+# pyflakes (F) + pycodestyle (E/W): the flake8 core. Import bugs, undefined
+# names, unused imports, etc.
+select = ["E", "F", "W"]
+# E402: agent.py and tests/conftest.py intentionally run a little code (sys.path
+# wiring) before their imports. E501: line length is black's job; long string
+# literals and URLs are allowed to overrun.
+ignore = ["E402", "E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

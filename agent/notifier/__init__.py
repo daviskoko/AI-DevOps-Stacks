@@ -9,6 +9,7 @@ If ``slack`` is a selected channel and its delivery *fails* (not merely
 unconfigured), a configured email address is used as a best-effort fallback
 even when ``email`` was not listed.
 """
+
 import logging
 import os
 

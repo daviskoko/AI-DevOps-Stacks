@@ -25,6 +25,14 @@ scrape_configs:
     metrics_path: /metrics
     scrape_interval: 10s
 
+  - job_name: 'agent'
+    static_configs:
+      # The agent exposes its own operational metrics (decisions, executions
+      # vs dry-runs, approval queue depth, error count) so the watcher is
+      # itself observable.
+      - targets: ['agent:8001']
+    scrape_interval: 15s
+
 rule_files:
   - "alerts.yml"
 

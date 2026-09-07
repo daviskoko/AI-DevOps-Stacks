@@ -85,6 +85,28 @@ docker-compose up -d --build
 
 ---
 
+### Development
+
+Run the test suite and linters locally (the same checks CI runs on every push/PR
+via `.github/workflows/ci.yml`):
+
+```bash
+pip install -r agent/requirements.txt -r haystack/requirements.txt -r requirements-dev.txt
+pytest                # unit tests (all external HTTP/LLM calls are mocked)
+ruff check .          # lint
+black --check .        # formatting
+```
+
+### Self-observability
+
+The agent exposes its own Prometheus metrics on `:8001/metrics`
+(`AGENT_METRICS_PORT`) — decisions per action, executions vs dry-runs, approval
+queue depth, error count — and Prometheus scrapes them via the `agent` job, so
+the watcher is itself watched. Set `LOG_LEVEL` (`DEBUG|INFO|WARNING|ERROR`) to
+control log verbosity for the agent and Haystack.
+
+---
+
 ### Troubleshooting
 - **Agent not starting?** Check your OpenAI API key in `.env`
 - **Module import errors?** Restart the containers: `docker-compose down && docker-compose up -d --build`
@@ -96,6 +118,12 @@ docker-compose up -d --build
 
 ## Link to article
 - LinkedIn: https://www.linkedin.com/pulse/my-new-ai-devops-stack-from-monitoring-autonomous-godswill-koko-jpdrf
+
+---
+
+## License
+
+MIT — see [LICENSE](LICENSE).
 
 ---
 

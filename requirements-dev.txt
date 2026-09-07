@@ -1,0 +1,5 @@
+# Dev/CI tooling. Service runtime deps live in agent/requirements.txt and
+# haystack/requirements.txt (CI installs those too).
+pytest==8.3.4
+ruff==0.8.4
+black==24.10.0

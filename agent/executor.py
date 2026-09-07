@@ -11,6 +11,7 @@ Hardening over the original `subprocess.run(cmd, shell=True)`:
   * fail-closed on a missing or malformed policy file
   * policy-selectable backend: `demo` (echo) or `docker` (compose --scale)
 """
+
 import logging
 import os
 import subprocess
@@ -42,9 +43,9 @@ class PolicyError(Exception):
 @dataclass
 class ExecutionResult:
     action: str
-    outcome: str                       # executed | dry_run | awaiting_approval |
-                                       # rate_limited | blocked_policy | timeout | error
-    mode: str = "none"                 # dry_run | live | none
+    outcome: str  # executed | dry_run | awaiting_approval |
+    # rate_limited | blocked_policy | timeout | error
+    mode: str = "none"  # dry_run | live | none
     command: list = field(default_factory=list)
     quantity: Optional[int] = None
     exit_code: Optional[int] = None
@@ -64,7 +65,7 @@ class ExecutionResult:
 def _dry_run_enabled() -> bool:
     v = os.getenv("AGENT_DRY_RUN")
     if v is None:
-        return True                                   # default: safe
+        return True  # default: safe
     return v.strip().lower() not in {"false", "0", "no", "off"}
 
 
@@ -120,8 +121,7 @@ def load_policies() -> dict:
         raise PolicyError("policy file must be a YAML mapping")
 
     allowed = raw.get("allowed_actions")
-    if (not isinstance(allowed, list) or not allowed
-            or not all(isinstance(a, str) for a in allowed)):
+    if not isinstance(allowed, list) or not allowed or not all(isinstance(a, str) for a in allowed):
         raise PolicyError("'allowed_actions' must be a non-empty list of strings")
 
     backend = raw.get("backend", "demo")
@@ -133,10 +133,9 @@ def load_policies() -> dict:
         raise PolicyError("'actions' must be a mapping of action name -> config")
     for name in allowed:
         if not isinstance(actions.get(name), dict):
-            raise PolicyError(
-                f"action {name!r} is in allowed_actions but has no config block")
+            raise PolicyError(f"action {name!r} is in allowed_actions but has no config block")
 
-    emin, emax = _effective_bounds(raw)      # also validates types
+    emin, emax = _effective_bounds(raw)  # also validates types
     if emin > emax:
         raise PolicyError(f"scale_bounds collapse to an empty range ({emin} > {emax})")
     return raw
@@ -145,7 +144,7 @@ def load_policies() -> dict:
 def _requires_approval(action: str, cfg: dict) -> bool:
     if "requires_approval" in cfg:
         return bool(cfg["requires_approval"])
-    return action not in NOOP_ACTIONS         # default: non-noop actions need approval
+    return action not in NOOP_ACTIONS  # default: non-noop actions need approval
 
 
 # --------------------------------------------------------------------------- #
@@ -166,10 +165,10 @@ class DemoBackend(Backend):
 
     def build(self, action, cfg, policy, quantity=None):
         cmd = cfg.get("demo_command")
-        if (not isinstance(cmd, list) or not cmd
-                or not all(isinstance(x, str) for x in cmd)):
+        if not isinstance(cmd, list) or not cmd or not all(isinstance(x, str) for x in cmd):
             raise PolicyError(
-                f"action {action!r}: 'demo_command' must be a non-empty list of strings")
+                f"action {action!r}: 'demo_command' must be a non-empty list of strings"
+            )
         argv = [str(x) for x in cmd]
         return argv, None, " ".join(argv)
 
@@ -200,8 +199,7 @@ class DockerComposeBackend(Backend):
         else:
             desired = _clamp(current + int(cfg.get("delta", 0)), emin, emax)
 
-        argv = ["docker", "compose", "up", "-d",
-                "--scale", f"{service}={desired}", service]
+        argv = ["docker", "compose", "up", "-d", "--scale", f"{service}={desired}", service]
         return argv, desired, f"{service}: {current} -> {desired} replicas"
 
 
@@ -231,8 +229,9 @@ def _text(v) -> str:
 # --------------------------------------------------------------------------- #
 # Entry point
 # --------------------------------------------------------------------------- #
-def execute_action(action, *, quantity=None, approved_by=None,
-                   _approval_id=None) -> ExecutionResult:
+def execute_action(
+    action, *, quantity=None, approved_by=None, _approval_id=None
+) -> ExecutionResult:
     """Run (or dry-run, or queue for approval) a policy-defined action.
 
     Never raises for operational problems -- every path returns an
@@ -266,19 +265,30 @@ def execute_action(action, *, quantity=None, approved_by=None,
 
     if quantity is not None and resolved_qty is not None and int(quantity) != resolved_qty:
         emin, emax = _effective_bounds(policy)
-        logger.warning("requested quantity %s clamped to %s by code bounds [%s, %s]",
-                       quantity, resolved_qty, emin, emax)
+        logger.warning(
+            "requested quantity %s clamped to %s by code bounds [%s, %s]",
+            quantity,
+            resolved_qty,
+            emin,
+            emax,
+        )
 
     # 4. Dry-run (the default): log the intent, execute nothing, do not block on a human.
     if _dry_run_enabled():
         need = _requires_approval(action, cfg)
         msg = f"[DRY RUN] would execute {argv} ({detail}); requires_approval={need}"
         logger.info(msg)
-        audit.record_execution(action, mode="dry_run", outcome="dry_run",
-                               quantity=resolved_qty, command=argv,
-                               approved_by=approved_by)
-        return ExecutionResult(action, "dry_run", mode="dry_run", command=argv,
-                               quantity=resolved_qty, message=msg)
+        audit.record_execution(
+            action,
+            mode="dry_run",
+            outcome="dry_run",
+            quantity=resolved_qty,
+            command=argv,
+            approved_by=approved_by,
+        )
+        return ExecutionResult(
+            action, "dry_run", mode="dry_run", command=argv, quantity=resolved_qty, message=msg
+        )
 
     # 5. Approval gate.
     if _requires_approval(action, cfg) and not approved_by:
@@ -286,74 +296,152 @@ def execute_action(action, *, quantity=None, approved_by=None,
         if existing:
             msg = f"action {action!r} already awaiting approval (id {existing['id']})"
             logger.info(msg)
-            return ExecutionResult(action, "awaiting_approval", command=argv,
-                                   quantity=resolved_qty, approval_id=existing["id"],
-                                   message=msg)
+            return ExecutionResult(
+                action,
+                "awaiting_approval",
+                command=argv,
+                quantity=resolved_qty,
+                approval_id=existing["id"],
+                message=msg,
+            )
         rec = approvals.create_pending(action, argv, resolved_qty)
         _notify_pending(rec)
-        audit.record_execution(action, mode="none", outcome="awaiting_approval",
-                               quantity=resolved_qty, command=argv)
+        audit.record_execution(
+            action, mode="none", outcome="awaiting_approval", quantity=resolved_qty, command=argv
+        )
         msg = f"action {action!r} queued for approval (id {rec['id']})"
         logger.info(msg)
-        return ExecutionResult(action, "awaiting_approval", command=argv,
-                               quantity=resolved_qty, approval_id=rec["id"], message=msg)
+        return ExecutionResult(
+            action,
+            "awaiting_approval",
+            command=argv,
+            quantity=resolved_qty,
+            approval_id=rec["id"],
+            message=msg,
+        )
 
     # 6. Rate limit -- hard backstop, applied even to human-approved actions.
     limit = _rate_limit(policy)
     used = audit.executed_count_since(3600)
     if used >= limit:
-        msg = (f"rate limit reached ({used}/{limit} live actions in the last hour); "
-               f"skipping {action}")
+        msg = (
+            f"rate limit reached ({used}/{limit} live actions in the last hour); "
+            f"skipping {action}"
+        )
         logger.warning(msg)
-        audit.record_execution(action, mode="none", outcome="rate_limited",
-                               quantity=resolved_qty, command=argv,
-                               approved_by=approved_by, error=msg)
-        return ExecutionResult(action, "rate_limited", command=argv,
-                               quantity=resolved_qty, approved_by=approved_by,
-                               approval_id=_approval_id, message=msg)
+        audit.record_execution(
+            action,
+            mode="none",
+            outcome="rate_limited",
+            quantity=resolved_qty,
+            command=argv,
+            approved_by=approved_by,
+            error=msg,
+        )
+        return ExecutionResult(
+            action,
+            "rate_limited",
+            command=argv,
+            quantity=resolved_qty,
+            approved_by=approved_by,
+            approval_id=_approval_id,
+            message=msg,
+        )
 
     # 7. Execute: shell=False, explicit argv, bounded by a timeout.
     timeout = _action_timeout()
-    logger.info("executing %s (%s)%s", argv, detail,
-                f" approved_by={approved_by}" if approved_by else "")
+    logger.info(
+        "executing %s (%s)%s", argv, detail, f" approved_by={approved_by}" if approved_by else ""
+    )
     try:
         proc = subprocess.run(
-            argv, shell=False, capture_output=True, text=True,
-            timeout=timeout, cwd=policy.get("project_dir") or None, check=False)
+            argv,
+            shell=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            cwd=policy.get("project_dir") or None,
+            check=False,
+        )
     except subprocess.TimeoutExpired as exc:
         msg = f"command timed out after {timeout}s (not retried): {argv}"
         logger.error(msg)
-        audit.record_execution(action, mode="live", outcome="timeout",
-                               quantity=resolved_qty, command=argv,
-                               stdout=_text(exc.stdout), stderr=_text(exc.stderr),
-                               approved_by=approved_by, error=msg)
-        return ExecutionResult(action, "timeout", mode="live", command=argv,
-                               quantity=resolved_qty, approved_by=approved_by,
-                               approval_id=_approval_id, message=msg)
+        audit.record_execution(
+            action,
+            mode="live",
+            outcome="timeout",
+            quantity=resolved_qty,
+            command=argv,
+            stdout=_text(exc.stdout),
+            stderr=_text(exc.stderr),
+            approved_by=approved_by,
+            error=msg,
+        )
+        return ExecutionResult(
+            action,
+            "timeout",
+            mode="live",
+            command=argv,
+            quantity=resolved_qty,
+            approved_by=approved_by,
+            approval_id=_approval_id,
+            message=msg,
+        )
     except (OSError, ValueError) as exc:
         msg = f"failed to launch {argv}: {exc}"
         logger.error(msg)
-        audit.record_execution(action, mode="live", outcome="error",
-                               quantity=resolved_qty, command=argv,
-                               approved_by=approved_by, error=str(exc))
-        return ExecutionResult(action, "error", mode="live", command=argv,
-                               quantity=resolved_qty, approved_by=approved_by,
-                               approval_id=_approval_id, message=msg)
+        audit.record_execution(
+            action,
+            mode="live",
+            outcome="error",
+            quantity=resolved_qty,
+            command=argv,
+            approved_by=approved_by,
+            error=str(exc),
+        )
+        return ExecutionResult(
+            action,
+            "error",
+            mode="live",
+            command=argv,
+            quantity=resolved_qty,
+            approved_by=approved_by,
+            approval_id=_approval_id,
+            message=msg,
+        )
 
     outcome = "executed" if proc.returncode == 0 else "error"
     audit.record_execution(
-        action, mode="live", outcome=outcome, quantity=resolved_qty, command=argv,
-        exit_code=proc.returncode, stdout=proc.stdout, stderr=proc.stderr,
+        action,
+        mode="live",
+        outcome=outcome,
+        quantity=resolved_qty,
+        command=argv,
+        exit_code=proc.returncode,
+        stdout=proc.stdout,
+        stderr=proc.stderr,
         approved_by=approved_by,
-        error=None if outcome == "executed" else f"exit code {proc.returncode}")
+        error=None if outcome == "executed" else f"exit code {proc.returncode}",
+    )
 
     if outcome == "executed" and backend.name == "docker" and resolved_qty is not None:
         audit.set_state(f"replicas:{policy['target_service']}", resolved_qty)
 
-    msg = f"{action} {'succeeded' if outcome == 'executed' else 'failed'} " \
-          f"(exit {proc.returncode})"
+    msg = (
+        f"{action} {'succeeded' if outcome == 'executed' else 'failed'} "
+        f"(exit {proc.returncode})"
+    )
     logger.log(logging.INFO if outcome == "executed" else logging.ERROR, msg)
-    return ExecutionResult(action, outcome, mode="live", command=argv,
-                           quantity=resolved_qty, exit_code=proc.returncode,
-                           stdout=proc.stdout, stderr=proc.stderr,
-                           approved_by=approved_by, approval_id=_approval_id, message=msg)
+    return ExecutionResult(
+        action,
+        outcome,
+        mode="live",
+        command=argv,
+        quantity=resolved_qty,
+        exit_code=proc.returncode,
+        stdout=proc.stdout,
+        stderr=proc.stderr,
+        approved_by=approved_by,
+        approval_id=_approval_id,
+        message=msg,
+    )

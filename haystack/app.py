@@ -1,12 +1,13 @@
-
 from fastapi import FastAPI, Depends, Header, HTTPException
-import requests, os
+from fastapi.responses import PlainTextResponse
+import requests
+import os
 import hmac
 import logging
 import time
 import random
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO))
 logger = logging.getLogger("haystack")
 
 app = FastAPI()
@@ -28,7 +29,9 @@ if not API_KEY:
     logger.warning(
         "HAYSTACK_API_KEY is not set - /metrics/context is UNAUTHENTICATED. "
         "Anyone who can reach this port can read it. Set HAYSTACK_API_KEY to "
-        "require the %s header.", API_KEY_HEADER)
+        "require the %s header.",
+        API_KEY_HEADER,
+    )
 
 
 def require_api_key(x_api_key: str = Header(default="", alias=API_KEY_HEADER)):
@@ -37,12 +40,9 @@ def require_api_key(x_api_key: str = Header(default="", alias=API_KEY_HEADER)):
     if not (x_api_key and hmac.compare_digest(x_api_key, API_KEY)):
         raise HTTPException(status_code=401, detail="missing or invalid API key")
 
+
 # Simple metrics storage for demonstration
-metrics_data = {
-    "requests_total": 0,
-    "cpu_usage": 0.0,
-    "memory_usage": 0.0
-}
+metrics_data = {"requests_total": 0, "cpu_usage": 0.0, "memory_usage": 0.0}
 
 
 def query_prometheus_cpu():
@@ -56,8 +56,7 @@ def query_prometheus_cpu():
     query = "avg(rate(container_cpu_usage_seconds_total[2m]))"
 
     if not PROMETHEUS_API:
-        logger.warning(
-            "PROMETHEUS_API is not set; serving SIMULATED cpu data")
+        logger.warning("PROMETHEUS_API is not set; serving SIMULATED cpu data")
         return random.uniform(0.1, 0.9), "simulated"
 
     try:
@@ -68,39 +67,36 @@ def query_prometheus_cpu():
         )
     except requests.RequestException as exc:
         logger.warning(
-            "Prometheus at %s unreachable (%s); serving SIMULATED cpu data",
-            PROMETHEUS_API, exc)
+            "Prometheus at %s unreachable (%s); serving SIMULATED cpu data", PROMETHEUS_API, exc
+        )
         return random.uniform(0.1, 0.9), "simulated"
 
     # Reachable but unhappy: non-200 status.
     if resp.status_code != 200:
         logger.warning(
             "Prometheus at %s returned HTTP %s; serving SIMULATED cpu data",
-            PROMETHEUS_API, resp.status_code)
+            PROMETHEUS_API,
+            resp.status_code,
+        )
         return random.uniform(0.1, 0.9), "simulated"
 
     try:
         payload = resp.json()
         result = payload["data"]["result"]
     except (ValueError, requests.RequestException, KeyError, IndexError) as exc:
-        logger.warning(
-            "Unexpected Prometheus response shape (%s); serving SIMULATED cpu data",
-            exc)
+        logger.warning("Unexpected Prometheus response shape (%s); serving SIMULATED cpu data", exc)
         return random.uniform(0.1, 0.9), "simulated"
 
     # Empty result array: query is valid but no series matched (e.g. cAdvisor
     # has not produced samples yet). Treat as a real "no load" reading.
     if not result:
-        logger.info(
-            "Prometheus query returned an empty result set; reporting 0.0 cpu (live)")
+        logger.info("Prometheus query returned an empty result set; reporting 0.0 cpu (live)")
         return 0.0, "live"
 
     try:
         avg_cpu = float(result[0]["value"][1])
     except (KeyError, IndexError, ValueError, TypeError) as exc:
-        logger.warning(
-            "Could not parse Prometheus sample (%s); serving SIMULATED cpu data",
-            exc)
+        logger.warning("Could not parse Prometheus sample (%s); serving SIMULATED cpu data", exc)
         return random.uniform(0.1, 0.9), "simulated"
 
     return avg_cpu, "live"
@@ -119,16 +115,19 @@ def metrics_context():
         "memory_usage": metrics_data["memory_usage"],
         "data_source": data_source,
         "status": "ok",
-        "timestamp": time.time()
+        "timestamp": time.time(),
     }
 
-@app.get("/metrics")
+
+@app.get("/metrics", response_class=PlainTextResponse)
 def prometheus_metrics():
     """Prometheus-compatible metrics endpoint.
 
-    Left unauthenticated on purpose: Prometheus scrapes this (see
-    prometheus/prometheus.yml) and it only exposes coarse counters. If you
-    protect it, add matching `authorization` to the scrape job.
+    Served as text/plain: Prometheus 3.x rejects a JSON content type when no
+    fallback scrape protocol is configured. Left unauthenticated on purpose:
+    Prometheus scrapes this (see prometheus/prometheus.yml) and it only
+    exposes coarse counters. If you protect it, add matching `authorization`
+    to the scrape job.
     """
     metrics_data["requests_total"] += 1
 
@@ -144,6 +143,7 @@ haystack_cpu_usage {metrics_data["cpu_usage"]}
 # TYPE haystack_memory_usage gauge
 haystack_memory_usage {metrics_data["memory_usage"]}
 """
+
 
 @app.get("/health")
 def health_check():
