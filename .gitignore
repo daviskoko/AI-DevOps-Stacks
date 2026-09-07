@@ -1,4 +1,9 @@
+# Local environment files - never commit real secrets. Keep only the template.
 .env
+.env.local
+.env.*.local
+.env.*
+!.env.example
 
 # Agent executor audit trail (SQLite) - runtime state, not source
 agent/data/

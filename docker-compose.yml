@@ -39,6 +39,9 @@ services:
       # Use the Compose service name, not localhost: inside the Compose network
       # "localhost" is the container itself, not the sibling Prometheus container.
       - PROMETHEUS_API=http://prometheus:9090
+      # When set, /metrics/context requires the X-API-Key header. Unset => open
+      # (demo only); the service logs a warning at startup.
+      - HAYSTACK_API_KEY=${HAYSTACK_API_KEY:-}
     ports:
       - "8000:8000"
     healthcheck:
@@ -67,7 +70,14 @@ services:
       # Sibling containers are reached by service name on the shared network.
       - PROMETHEUS_API=http://prometheus:9090
       - HAYSTACK_API=http://haystack:8000
+      - HAYSTACK_API_KEY=${HAYSTACK_API_KEY:-}
+      # Notifications: comma list of slack,email (default slack). Unconfigured
+      # channels are skipped; email is the Slack fallback when it errors.
+      - NOTIFY_CHANNELS=${NOTIFY_CHANNELS:-slack}
       - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL}
+      - EMAIL_SENDER=${EMAIL_SENDER:-}
+      - EMAIL_RECIPIENT=${EMAIL_RECIPIENT:-}
+      - EMAIL_PASSWORD=${EMAIL_PASSWORD:-}
       # Executor safety: dry-run by default so a first run cannot take a real
       # action. The SQLite audit trail persists via the ./agent:/app mount
       # below (agent/data/agent_audit.db on the host).

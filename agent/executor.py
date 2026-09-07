@@ -22,7 +22,7 @@ import yaml
 
 import audit
 import approvals
-from notifier.slack_notifier import send_slack_message
+from notifier import notify
 
 logger = logging.getLogger("agent.executor")
 
@@ -212,12 +212,13 @@ BACKENDS = {b.name: b for b in (DemoBackend(), DockerComposeBackend())}
 # Notification
 # --------------------------------------------------------------------------- #
 def _notify_pending(rec: dict) -> None:
-    send_slack_message(
+    notify(
         f":lock: Action `{rec['action']}` needs approval (id `{rec['id']}`).\n"
         f"Command: `{rec['command']}`\n"
         f"Approve: `python agent/approvals.py approve {rec['id']} --by <you>`\n"
         f"Deny:    `python agent/approvals.py deny {rec['id']} --by <you>`\n"
-        f"Expires: {rec['expires_at']}"
+        f"Expires: {rec['expires_at']}",
+        subject="AI DevOps Agent - action needs approval",
     )
 
 

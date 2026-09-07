@@ -11,7 +11,7 @@ from collections import deque
 import requests
 from jsonschema import validate as jsonschema_validate, ValidationError
 
-from notifier.slack_notifier import send_slack_message
+from notifier import notify
 from executor import execute_action
 
 logging.basicConfig(
@@ -25,6 +25,7 @@ logger = logging.getLogger("agent")
 # ---------------------------------------------------------------------------
 PROMETHEUS_API = os.getenv("PROMETHEUS_API")
 HAYSTACK_API = os.getenv("HAYSTACK_API")
+HAYSTACK_API_KEY = os.getenv("HAYSTACK_API_KEY")
 AI_PROVIDER = os.getenv("AI_PROVIDER", "openai").lower()
 
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o")
@@ -123,8 +124,11 @@ def retry_with_backoff(fn, *, what, max_attempts=MAX_RETRIES, base_delay=1.0):
 
 def get_metrics():
     """Fetch the metrics context from Haystack, with retry/backoff."""
+    headers = {"X-API-Key": HAYSTACK_API_KEY} if HAYSTACK_API_KEY else {}
+
     def _call():
-        res = requests.get(f"{HAYSTACK_API}/metrics/context", timeout=5)
+        res = requests.get(f"{HAYSTACK_API}/metrics/context", timeout=5,
+                           headers=headers)
         res.raise_for_status()
         return res.json()
 
@@ -370,9 +374,8 @@ def main():
             notify_key = ("status", guarded_action, data_source, executed)
             heartbeat_due = (now - last_heartbeat_ts) >= SLACK_HEARTBEAT_SECONDS
             if executed or notify_key != last_notified_key or heartbeat_due:
-                send_slack_message(_format_slack(metrics, data_source, decision,
-                                                 executed, hold_reason,
-                                                 heartbeat_due))
+                notify(_format_slack(metrics, data_source, decision,
+                                     executed, hold_reason, heartbeat_due))
                 last_notified_key = notify_key
                 last_heartbeat_ts = now
 
@@ -382,7 +385,8 @@ def main():
             err_key = ("error", type(exc).__name__)
             heartbeat_due = (now - last_heartbeat_ts) >= SLACK_HEARTBEAT_SECONDS
             if err_key != last_notified_key or heartbeat_due:
-                send_slack_message(f"AI Agent Error: {type(exc).__name__}: {exc}")
+                notify(f"AI Agent Error: {type(exc).__name__}: {exc}",
+                       subject="AI DevOps Agent ERROR")
                 last_notified_key = err_key
                 last_heartbeat_ts = now
 

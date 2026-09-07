@@ -44,7 +44,22 @@ cp .env.example .env
 ```
 To use Gemini, just set `AI_PROVIDER=gemini` and `GEMINI_API_KEY=your_key` in your `.env` file!
 
-Edit .env with your credentials
+Edit `.env` with your credentials. Before running anywhere other than your own machine:
+
+- **Grafana:** replace the placeholder `GRAFANA_USER` / `GRAFANA_PASSWORD` with
+  strong, unique values (never `admin` / `admin`).
+- **Haystack API:** set `HAYSTACK_API_KEY` (e.g. `openssl rand -hex 32`) so
+  `/metrics/context` isn't world-readable on port 8000. Left unset it stays open
+  and logs a warning.
+- **Notifications:** `NOTIFY_CHANNELS` selects `slack`, `email`, or both.
+- **Gmail / `EMAIL_PASSWORD`:** this is a Gmail **app password** and it sits in
+  `.env` in **plaintext**. Use a **dedicated, low-privilege sending account** —
+  not your personal or an admin mailbox — with 2FA and only the app password
+  scoped to mail sending. **Rotate the app password regularly** (and immediately
+  if `.env` is ever exposed); revoke it from the Google Account → Security →
+  App passwords screen. Keep `.env` out of version control (it is git-ignored).
+
+See [SECURITY.md](SECURITY.md) for the full threat model and hardening checklist.
 
 #### 3. Lauch the stack**
 ```bash

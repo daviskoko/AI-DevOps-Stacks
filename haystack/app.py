@@ -1,6 +1,7 @@
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Depends, Header, HTTPException
 import requests, os
+import hmac
 import logging
 import time
 import random
@@ -10,6 +11,31 @@ logger = logging.getLogger("haystack")
 
 app = FastAPI()
 PROMETHEUS_API = os.getenv("PROMETHEUS_API")
+
+# --------------------------------------------------------------------------- #
+# API-key auth for the contextual data endpoint.
+#
+# If HAYSTACK_API_KEY is set, /metrics/context requires the header
+#   X-API-Key: <that value>
+# and the agent sends it automatically. If it is unset the endpoint stays open
+# (convenient for a local demo) and we log a loud warning so it is never an
+# accident in a real deployment. (/metrics stays open for Prometheus scraping.)
+# --------------------------------------------------------------------------- #
+API_KEY = os.getenv("HAYSTACK_API_KEY") or ""
+API_KEY_HEADER = "X-API-Key"
+
+if not API_KEY:
+    logger.warning(
+        "HAYSTACK_API_KEY is not set - /metrics/context is UNAUTHENTICATED. "
+        "Anyone who can reach this port can read it. Set HAYSTACK_API_KEY to "
+        "require the %s header.", API_KEY_HEADER)
+
+
+def require_api_key(x_api_key: str = Header(default="", alias=API_KEY_HEADER)):
+    if not API_KEY:
+        return  # unauthenticated mode; see startup warning
+    if not (x_api_key and hmac.compare_digest(x_api_key, API_KEY)):
+        raise HTTPException(status_code=401, detail="missing or invalid API key")
 
 # Simple metrics storage for demonstration
 metrics_data = {
@@ -80,7 +106,7 @@ def query_prometheus_cpu():
     return avg_cpu, "live"
 
 
-@app.get("/metrics/context")
+@app.get("/metrics/context", dependencies=[Depends(require_api_key)])
 def metrics_context():
     avg_cpu, data_source = query_prometheus_cpu()
 
@@ -98,7 +124,12 @@ def metrics_context():
 
 @app.get("/metrics")
 def prometheus_metrics():
-    """Prometheus-compatible metrics endpoint"""
+    """Prometheus-compatible metrics endpoint.
+
+    Left unauthenticated on purpose: Prometheus scrapes this (see
+    prometheus/prometheus.yml) and it only exposes coarse counters. If you
+    protect it, add matching `authorization` to the scrape job.
+    """
     metrics_data["requests_total"] += 1
 
     return f"""# HELP haystack_requests_total Total number of requests
