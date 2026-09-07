@@ -1,1 +1,8 @@
 .env
+
+# Agent executor audit trail (SQLite) - runtime state, not source
+agent/data/
+
+# Python bytecode caches
+__pycache__/
+*.pyc

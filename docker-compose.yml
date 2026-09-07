@@ -68,6 +68,11 @@ services:
       - PROMETHEUS_API=http://prometheus:9090
       - HAYSTACK_API=http://haystack:8000
       - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL}
+      # Executor safety: dry-run by default so a first run cannot take a real
+      # action. The SQLite audit trail persists via the ./agent:/app mount
+      # below (agent/data/agent_audit.db on the host).
+      - AGENT_DRY_RUN=${AGENT_DRY_RUN:-true}
+      - AGENT_ACTION_TIMEOUT=${AGENT_ACTION_TIMEOUT:-60}
       # Decision-loop tuning (see .env.example for meanings).
       - POLL_INTERVAL_SECONDS=${POLL_INTERVAL_SECONDS:-30}
       - CONFIRM_CYCLES=${CONFIRM_CYCLES:-2}

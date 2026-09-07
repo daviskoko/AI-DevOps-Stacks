@@ -1,7 +1,57 @@
+# ---------------------------------------------------------------------------
+# Scaling policy for the AI agent's executor (agent/executor.py).
+#
+# Fail-closed: if this file is missing or malformed the executor takes NO
+# action and logs a clear error.
+# ---------------------------------------------------------------------------
+
+# Which backend carries out scale actions:
+#   demo    - harmless `echo` commands. Use this to evaluate the project with
+#             no real infrastructure. (default)
+#   docker  - real `docker compose up -d --scale <service>=<n>`. Requires the
+#             agent container to have the Docker socket (/var/run/docker.sock)
+#             and the compose project mounted + `project_dir` set below, plus
+#             AGENT_DRY_RUN=false in the environment.
+backend: demo
+
+# Max number of *executed* (live) actions allowed per rolling hour. This is
+# also hard-capped in code; the effective limit is min(this, code default 4).
+# Can be overridden at runtime with AGENT_RATE_LIMIT_PER_HOUR.
+rate_limit_per_hour: 4
+
+# Bounds on the replica count for scale actions. Intersected with the in-code
+# hard bounds (floor 1, ceiling 20): this file can only make the window
+# narrower, never wider. The executor clamps every quantity to this range
+# regardless of what the LLM or an approver asks for.
+scale_bounds:
+  min: 1
+  max: 10
+
+# docker backend only: the compose service that scale_up / scale_down resize,
+# the replica count assumed before the executor has recorded any state, and
+# the directory the compose file lives in.
+target_service: haystack
+baseline_replicas: 1
+# project_dir: /app/project
+
 allowed_actions:
   - scale_up
   - scale_down
+  - noop
 
-commands:
-  scale_up: "echo Scaling up containers..."
-  scale_down: "echo Scaling down containers..."
+actions:
+  scale_up:
+    requires_approval: true          # anything that isn't a no-op defaults to true
+    delta: 1                         # replica change applied by the docker backend
+    demo_command: ["echo", "[demo] would scale up containers"]
+
+  scale_down:
+    requires_approval: true
+    delta: -1
+    demo_command: ["echo", "[demo] would scale down containers"]
+
+  # A no-op is the only action allowed to skip approval.
+  noop:
+    requires_approval: false
+    delta: 0
+    demo_command: ["echo", "[demo] no-op"]

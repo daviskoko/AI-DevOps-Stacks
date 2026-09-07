@@ -341,13 +341,23 @@ def main():
                     hold_reason = f"cooldown, {remaining:.0f}s left"
                     logger.info("Holding %s: %s", guarded_action, hold_reason)
                 else:
-                    logger.info("Executing %s (confidence=%.2f): %s",
+                    logger.info("Requesting %s (confidence=%.2f): %s",
                                 guarded_action, decision["confidence"],
                                 decision["reasoning"] or "n/a")
-                    execute_action(guarded_action)
+                    result = execute_action(guarded_action)
+                    outcome = getattr(result, "outcome", "executed")
+                    entry["outcome"] = outcome
+                    # Start the cooldown on any handled outcome so the agent
+                    # does not re-fire (or re-queue an approval) every cycle.
                     last_scaling_ts = now
-                    executed = True
-                    entry["executed"] = True
+                    if outcome == "executed":
+                        executed = True
+                        entry["executed"] = True
+                    elif outcome != "dry_run":
+                        hold_reason = f"executor: {outcome}"
+                        if getattr(result, "approval_id", None):
+                            hold_reason += f" ({result.approval_id})"
+                        logger.info("Holding %s: %s", guarded_action, hold_reason)
             elif guarded_action != "ok":
                 hold_reason = (f"awaiting confirmation "
                                f"{_trailing_run(decision_history)}/{CONFIRM_CYCLES}")
