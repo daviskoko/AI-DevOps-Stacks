@@ -11,9 +11,28 @@ This stack combines **Prometheus**, **Haystack**, and **agentic AI** (via OpenAI
 - Collects real-time infrastructure metrics with **Prometheus**  
 - Interprets context using **Haystack** reasoning API  
 - Uses **LLM agents** to detect anomalies and propose fixes  
-- Automatically executes scaling or recovery actions (with policy guardrails)  
+- Applies scaling or recovery actions with policy guardrails, in one of two modes (below)  
 - Notifies engineers via **Slack** and/or email  
 - Generates summaries and runbook updates using **Generative AI**
+
+---
+
+## Execution modes
+
+Each action in `agent/policies.yaml` runs in one of two modes:
+
+| Aspect | `local` | `gitops` |
+|---|---|---|
+| What it does | Runs a command on this host (the hardened executor: dry-run by default, approval gate, per-hour rate limit, command timeout, audit trail) | Opens a **pull request** against your manifests repo; a human merges it and your existing GitOps tool (Argo CD / Flux / pipeline) applies it |
+| Touches running infra directly? | Yes | **No** |
+| Review step | Optional local approval queue | The PR itself — always a human (or a separate approval workflow) |
+| Auto-merge | n/a | **Never** (out of scope by design) |
+| Good for | single-host / demo | anything closer to production |
+
+`gitops` is the default when an action omits `mode:`. The shipped demo actions
+set `mode: local` so `docker compose up` works with no Git repo configured.
+See **[docs/gitops-mode.md](docs/gitops-mode.md)** for the full flow, config,
+and fail-closed behavior.
 
 ---
 

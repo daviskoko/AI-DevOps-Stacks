@@ -5,34 +5,48 @@
 # action and logs a clear error.
 # ---------------------------------------------------------------------------
 
-# Which backend carries out scale actions:
-#   demo    - harmless `echo` commands. Use this to evaluate the project with
-#             no real infrastructure. (default)
-#   docker  - real `docker compose up -d --scale <service>=<n>`. Requires the
-#             agent container to have the Docker socket (/var/run/docker.sock)
-#             and the compose project mounted + `project_dir` set below, plus
-#             AGENT_DRY_RUN=false in the environment.
+# Execution mode, per action (see `mode:` in each action block below):
+#   local  - the hardened local executor: runs a command on this host
+#            (dry-run by default, approval gate, rate limit, timeout).
+#   gitops - the agent NEVER touches the running system. It opens a pull
+#            request against a manifests repo; a human (or a separate approval
+#            workflow) merges it, and your GitOps tool (ArgoCD/Flux/pipeline)
+#            applies it. It never auto-merges. Configure with the GITOPS_* env
+#            vars in .env.example and the optional per-action `gitops:` block.
+# Default when `mode:` is omitted: gitops (the safer option). The shipped demo
+# actions below set `mode: local` explicitly so `docker compose up` works with
+# no Git repo configured.
+
+# Which local backend carries out scale actions (only used by `mode: local`):
+#   demo    - harmless `echo` commands. Evaluate the project with no infra. (default)
+#   docker  - real `docker compose up -d --scale <service>=<n>`. Needs the Docker
+#             socket + the compose project mounted + AGENT_DRY_RUN=false.
 backend: demo
 
-# Max number of *executed* (live) actions allowed per rolling hour. This is
-# also hard-capped in code; the effective limit is min(this, code default 4).
-# Can be overridden at runtime with AGENT_RATE_LIMIT_PER_HOUR.
+# Max number of *executed* live actions / opened+updated GitOps PRs per rolling
+# hour. Also hard-capped in code (min(this, 4)). Override: AGENT_RATE_LIMIT_PER_HOUR.
 rate_limit_per_hour: 4
 
 # Bounds on the replica count for scale actions. Intersected with the in-code
-# hard bounds (floor 1, ceiling 20): this file can only make the window
-# narrower, never wider. The executor clamps every quantity to this range
-# regardless of what the LLM or an approver asks for.
+# hard bounds (floor 1, ceiling 20): this file can only narrow the window. The
+# executor clamps every quantity to this range - local or gitops - regardless
+# of what the LLM or an approver asks for.
 scale_bounds:
   min: 1
   max: 10
 
-# docker backend only: the compose service that scale_up / scale_down resize,
-# the replica count assumed before the executor has recorded any state, and
-# the directory the compose file lives in.
+# The service scale_up / scale_down act on. For `mode: docker` this is the
+# compose service; for `mode: gitops` this is the Deployment/StatefulSet name
+# (kubernetes) or the compose service name (compose) to find in the manifest.
 target_service: haystack
 baseline_replicas: 1
-# project_dir: /app/project
+# project_dir: /app/project   # mode: docker only
+
+# Defaults for gitops-mode actions; each action's own `gitops:` block overrides.
+gitops:
+  manifest_kind: kubernetes        # kubernetes | compose
+  on_existing_pr: update           # update the open PR's branch, or 'skip'
+  branch_prefix: agent/scale       # branch = <prefix>-<service>-<UTC timestamp>
 
 allowed_actions:
   - scale_up
@@ -41,17 +55,25 @@ allowed_actions:
 
 actions:
   scale_up:
-    requires_approval: true          # anything that isn't a no-op defaults to true
-    delta: 1                         # replica change applied by the docker backend
+    mode: local                      # set to `gitops` to propose a PR instead
+    requires_approval: true           # non-noop actions default to true
+    delta: 1                          # replica change (docker + gitops)
     demo_command: ["echo", "[demo] would scale up containers"]
+    # gitops:
+    #   manifest_kind: kubernetes     # or: compose
+    #   replicas_key_path: [spec, replicas]   # override where the field lives
+    #   on_existing_pr: update        # or: skip
+    #   branch_prefix: agent/scale
 
   scale_down:
+    mode: local
     requires_approval: true
     delta: -1
     demo_command: ["echo", "[demo] would scale down containers"]
 
   # A no-op is the only action allowed to skip approval.
   noop:
+    mode: local
     requires_approval: false
     delta: 0
     demo_command: ["echo", "[demo] no-op"]

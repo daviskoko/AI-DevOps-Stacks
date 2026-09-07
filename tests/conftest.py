@@ -65,7 +65,10 @@ target_service: haystack
 baseline_replicas: 2
 allowed_actions: [scale_up, scale_down, noop]
 actions:
-  scale_up:   {requires_approval: true,  delta: 1,  demo_command: ["echo", "up"]}
-  scale_down: {requires_approval: true,  delta: -1, demo_command: ["echo", "down"]}
-  noop:       {requires_approval: false, delta: 0,  demo_command: ["echo", "noop"]}
+  scale_up:   {mode: local, requires_approval: true,  delta: 1,  demo_command: ["echo", "up"]}
+  scale_down: {mode: local, requires_approval: true,  delta: -1, demo_command: ["echo", "down"]}
+  noop:       {mode: local, requires_approval: false, delta: 0,  demo_command: ["echo", "noop"]}
 """
+
+# Same, but scale_up runs in GitOps mode.
+GITOPS_POLICY = DEMO_POLICY.replace("scale_up:   {mode: local,", "scale_up:   {mode: gitops,")

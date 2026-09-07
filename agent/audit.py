@@ -31,6 +31,10 @@ OUTCOMES = (
     "blocked_policy",  # action not in allowed_actions
     "timeout",  # command killed after AGENT_ACTION_TIMEOUT
     "error",  # policy error, launch failure, or non-zero exit
+    "pr_opened",  # gitops mode: pull request opened
+    "pr_updated",  # gitops mode: existing pull request branch updated
+    "pr_exists",  # gitops mode: open PR already existed, skipped
+    "noop",  # nothing to change (already at desired state)
 )
 
 
@@ -78,9 +82,11 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             stdout      TEXT DEFAULT '',
             stderr      TEXT DEFAULT '',
             approved_by TEXT,
-            error       TEXT
+            error       TEXT,
+            ref         TEXT              -- decision correlation id (links PRs, logs)
         );
         CREATE INDEX IF NOT EXISTS ix_executions_ts ON executions(ts);
+        CREATE INDEX IF NOT EXISTS ix_executions_ref ON executions(ref);
 
         CREATE TABLE IF NOT EXISTS approvals (
             id           TEXT PRIMARY KEY,
@@ -100,6 +106,11 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         );
         """
     )
+    # Migration: add `ref` to executions tables created before it existed.
+    cols = {row["name"] for row in conn.execute("PRAGMA table_info(executions)")}
+    if "ref" not in cols:
+        conn.execute("ALTER TABLE executions ADD COLUMN ref TEXT")
+        conn.execute("CREATE INDEX IF NOT EXISTS ix_executions_ref ON executions(ref)")
 
 
 def _clip(s, n=10000):
@@ -124,6 +135,7 @@ def record_execution(
     stderr="",
     approved_by=None,
     error=None,
+    ref=None,
 ) -> None:
     if outcome not in OUTCOMES:
         outcome = "error"
@@ -132,8 +144,8 @@ def record_execution(
         conn.execute(
             """INSERT INTO executions
                  (ts, action, mode, outcome, quantity, command, exit_code,
-                  stdout, stderr, approved_by, error)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                  stdout, stderr, approved_by, error, ref)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 utcnow_iso(),
                 action,
@@ -146,6 +158,7 @@ def record_execution(
                 _clip(stderr),
                 approved_by,
                 error,
+                ref,
             ),
         )
 
@@ -179,6 +192,18 @@ def executed_count_since(seconds: int) -> int:
         return int(row["n"])
 
 
+def gitops_pr_count_since(seconds: int) -> int:
+    """GitOps PRs opened or updated in the last `seconds` (for rate limiting)."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(seconds=seconds)).isoformat()
+    with connection() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS n FROM executions "
+            "WHERE outcome IN ('pr_opened', 'pr_updated') AND ts >= ?",
+            (cutoff,),
+        ).fetchone()
+        return int(row["n"])
+
+
 def pending_approval_count() -> int:
     """Approvals still waiting for a human decision (not yet expired)."""
     with connection() as conn:
@@ -189,7 +214,7 @@ def pending_approval_count() -> int:
         return int(row["n"])
 
 
-def recent_executions(limit=20, action=None, since_iso=None):
+def recent_executions(limit=20, action=None, since_iso=None, ref=None):
     q = "SELECT * FROM executions"
     clauses, args = [], []
     if action:
@@ -198,6 +223,9 @@ def recent_executions(limit=20, action=None, since_iso=None):
     if since_iso:
         clauses.append("ts >= ?")
         args.append(since_iso)
+    if ref:
+        clauses.append("ref = ?")
+        args.append(ref)
     if clauses:
         q += " WHERE " + " AND ".join(clauses)
     q += " ORDER BY id DESC LIMIT ?"
@@ -222,7 +250,7 @@ def parse_since(s):
 # CLI / HTTP
 # --------------------------------------------------------------------------- #
 def _cmd_recent(args) -> int:
-    rows = recent_executions(args.limit, args.action, parse_since(args.since))
+    rows = recent_executions(args.limit, args.action, parse_since(args.since), args.ref)
     if args.json:
         print(json.dumps(rows, indent=2))
         return 0
@@ -262,7 +290,10 @@ def _cmd_serve(args) -> int:
                 self._send(
                     200,
                     recent_executions(
-                        limit, qs.get("action", [None])[0], parse_since(qs.get("since", [None])[0])
+                        limit,
+                        qs.get("action", [None])[0],
+                        parse_since(qs.get("since", [None])[0]),
+                        qs.get("ref", [None])[0],
                     ),
                 )
             elif u.path == "/approvals":
@@ -299,6 +330,7 @@ def main(argv=None) -> int:
     r.add_argument("--limit", type=int, default=20)
     r.add_argument("--action", default=None)
     r.add_argument("--since", default=None, help="ISO time or shorthand: 30m, 2h, 1d")
+    r.add_argument("--ref", default=None, help="filter by decision correlation id")
     r.add_argument("--json", action="store_true")
     r.set_defaults(func=_cmd_recent)
 

@@ -4,7 +4,7 @@ import importlib
 
 import pytest
 
-from conftest import DEMO_POLICY
+from conftest import DEMO_POLICY, GITOPS_POLICY
 
 
 @pytest.fixture
@@ -130,3 +130,41 @@ def test_scale_quantity_clamped_by_code_bounds(executor, policy_file, fresh_db, 
     assert over.quantity == 10  # policy max
     under = executor.execute_action("scale_down", quantity=-5)
     assert under.quantity == 1  # floor
+
+
+# --------------------------------------------------------------------------- #
+# mode: local | gitops  (dispatch + fail-closed)
+# --------------------------------------------------------------------------- #
+def test_invalid_mode_in_policy_fails_closed(executor, policy_file, fresh_db):
+    policy_file(DEMO_POLICY.replace("mode: local, requires_approval: false", "mode: sideways"))
+    result = executor.execute_action("noop")
+    assert result.outcome == "error"
+
+
+def test_gitops_mode_dispatches_and_dry_runs(executor, policy_file, fresh_db, monkeypatch):
+    monkeypatch.setenv("AGENT_DRY_RUN", "true")
+    policy_file(GITOPS_POLICY)
+    result = executor.execute_action("scale_up", context={"audit_ref": "dec-xyz"})
+    assert result.outcome == "dry_run"
+    assert result.mode == "gitops"  # went down the GitOps path, not local
+
+
+def test_gitops_mode_without_config_fails_closed(executor, policy_file, fresh_db, monkeypatch):
+    # armed (not dry-run) but GITOPS_* unset -> propose_change preflight fails
+    monkeypatch.setenv("AGENT_DRY_RUN", "false")
+    for var in ("GITOPS_REPO_URL", "GITOPS_MANIFEST_PATH", "GITHUB_TOKEN", "GITLAB_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(executor, "notify", lambda *a, **k: None)
+    policy_file(GITOPS_POLICY)
+    result = executor.execute_action("scale_up")
+    assert result.outcome == "error"
+    assert result.mode == "gitops"
+
+
+def test_local_mode_still_works_intact(executor, policy_file, fresh_db, monkeypatch):
+    monkeypatch.setenv("AGENT_DRY_RUN", "true")
+    policy_file(DEMO_POLICY)
+    result = executor.execute_action("noop")
+    assert result.outcome == "dry_run"
+    assert result.mode == "dry_run"
+    assert result.command == ["echo", "noop"]

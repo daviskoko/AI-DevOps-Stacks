@@ -6,6 +6,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import json
 import logging
 import time
+import uuid
 from collections import deque
 
 import requests
@@ -364,11 +365,21 @@ def main():
             if decision["downgrade"]:
                 agent_metrics.llm_downgrades_total.labels(reason=decision["downgrade"]).inc()
 
+            decision_ref = "dec-" + uuid.uuid4().hex[:10]
+            context = {
+                "metrics": metrics,
+                "reasoning": decision["reasoning"],
+                "confidence": decision["confidence"],
+                "data_source": data_source,
+                "audit_ref": decision_ref,
+            }
+
             entry = {
                 "guarded_action": guarded_action,
                 "raw_action": decision["raw_action"],
                 "confidence": round(decision["confidence"], 2),
                 "downgrade": decision["downgrade"],
+                "ref": decision_ref,
                 "executed": False,
             }
             decision_history.append(entry)
@@ -389,16 +400,21 @@ def main():
                         decision["confidence"],
                         decision["reasoning"] or "n/a",
                     )
-                    result = execute_action(guarded_action)
+                    result = execute_action(guarded_action, context=context)
                     outcome = getattr(result, "outcome", "executed")
                     entry["outcome"] = outcome
                     agent_metrics.actions_total.labels(outcome=outcome).inc()
                     # Start the cooldown on any handled outcome so the agent
-                    # does not re-fire (or re-queue an approval) every cycle.
+                    # does not re-fire (or re-queue an approval / PR) every cycle.
                     last_scaling_ts = now
                     if outcome == "executed":
                         executed = True
                         entry["executed"] = True
+                    elif outcome in ("pr_opened", "pr_updated"):
+                        pr_url = getattr(result, "pr_url", None)
+                        entry["pr_url"] = pr_url
+                        hold_reason = f"GitOps PR {outcome.split('_')[1]}: {pr_url}"
+                        logger.info("Proposed %s via GitOps PR: %s", guarded_action, pr_url)
                     elif outcome != "dry_run":
                         hold_reason = f"executor: {outcome}"
                         if getattr(result, "approval_id", None):

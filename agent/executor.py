@@ -34,6 +34,9 @@ DEFAULT_RATE_LIMIT_PER_HOUR = 4
 DEFAULT_ACTION_TIMEOUT = 60
 # Only these actions may default to requires_approval: false.
 NOOP_ACTIONS = {"noop", "ok", "none"}
+# Execution mode when an action does not set one explicitly. GitOps (propose a
+# PR, never touch running infra) is the safer default; `local` is opt-in.
+DEFAULT_MODE = "gitops"
 
 
 class PolicyError(Exception):
@@ -43,9 +46,9 @@ class PolicyError(Exception):
 @dataclass
 class ExecutionResult:
     action: str
-    outcome: str  # executed | dry_run | awaiting_approval |
-    # rate_limited | blocked_policy | timeout | error
-    mode: str = "none"  # dry_run | live | none
+    outcome: str  # executed | dry_run | awaiting_approval | rate_limited |
+    # blocked_policy | timeout | error | pr_opened | pr_updated | pr_exists | noop
+    mode: str = "none"  # dry_run | live | gitops | none
     command: list = field(default_factory=list)
     quantity: Optional[int] = None
     exit_code: Optional[int] = None
@@ -53,6 +56,8 @@ class ExecutionResult:
     stderr: str = ""
     approval_id: Optional[str] = None
     approved_by: Optional[str] = None
+    pr_url: Optional[str] = None  # gitops mode
+    branch: Optional[str] = None  # gitops mode
     message: str = ""
 
     def as_dict(self) -> dict:
@@ -132,8 +137,12 @@ def load_policies() -> dict:
     if not isinstance(actions, dict):
         raise PolicyError("'actions' must be a mapping of action name -> config")
     for name in allowed:
-        if not isinstance(actions.get(name), dict):
+        acfg = actions.get(name)
+        if not isinstance(acfg, dict):
             raise PolicyError(f"action {name!r} is in allowed_actions but has no config block")
+        m = str(acfg.get("mode", DEFAULT_MODE)).strip().lower()
+        if m not in ("local", "gitops"):
+            raise PolicyError(f"action {name!r}: mode must be 'local' or 'gitops', got {m!r}")
 
     emin, emax = _effective_bounds(raw)  # also validates types
     if emin > emax:
@@ -145,6 +154,13 @@ def _requires_approval(action: str, cfg: dict) -> bool:
     if "requires_approval" in cfg:
         return bool(cfg["requires_approval"])
     return action not in NOOP_ACTIONS  # default: non-noop actions need approval
+
+
+def _action_mode(cfg: dict) -> str:
+    m = str(cfg.get("mode", DEFAULT_MODE)).strip().lower()
+    if m not in ("local", "gitops"):
+        raise PolicyError(f"action mode must be 'local' or 'gitops', got {m!r}")
+    return m
 
 
 # --------------------------------------------------------------------------- #
@@ -230,29 +246,43 @@ def _text(v) -> str:
 # Entry point
 # --------------------------------------------------------------------------- #
 def execute_action(
-    action, *, quantity=None, approved_by=None, _approval_id=None
+    action, *, quantity=None, approved_by=None, _approval_id=None, context=None
 ) -> ExecutionResult:
-    """Run (or dry-run, or queue for approval) a policy-defined action.
+    """Run (or dry-run, queue for approval, or propose as a PR) a policy action.
+
+    Per-action `mode` in policies.yaml selects the path:
+      * local  - the hardened local executor (dry-run / approval / rate limit /
+                 timeout, below).
+      * gitops - propose the change as a pull request (agent/gitops.py); the
+                 agent never touches running infrastructure and never merges.
 
     Never raises for operational problems -- every path returns an
-    ExecutionResult and records an audit row.
+    ExecutionResult and records an audit row. `context` carries the decision
+    snapshot (metrics, reasoning, confidence, audit_ref) for the PR body / logs.
     """
+    _ref = (context or {}).get("audit_ref")
+
     # 1. Policy: fail closed.
     try:
         policy = load_policies()
     except PolicyError as exc:
         logger.error("policy error, no action taken: %s", exc)
-        audit.record_execution(action, mode="none", outcome="error", error=str(exc))
+        audit.record_execution(action, mode="none", outcome="error", error=str(exc), ref=_ref)
         return ExecutionResult(action, "error", message=f"policy error: {exc}")
 
     # 2. Allow-list (kept from the original).
     if action not in policy["allowed_actions"]:
         msg = f"action {action!r} is not in allowed_actions; refusing"
         logger.warning(msg)
-        audit.record_execution(action, mode="none", outcome="blocked_policy", error=msg)
+        audit.record_execution(action, mode="none", outcome="blocked_policy", error=msg, ref=_ref)
         return ExecutionResult(action, "blocked_policy", message=msg)
 
     cfg = policy["actions"][action]
+
+    # 2b. GitOps mode: propose a PR instead of touching the running system.
+    if _action_mode(cfg) == "gitops":
+        return _execute_gitops(action, cfg, policy, quantity, context, _ref)
+
     backend = BACKENDS[policy.get("backend", "demo")]
 
     # 3. Resolve the command and clamp the quantity in code.
@@ -260,7 +290,7 @@ def execute_action(
         argv, resolved_qty, detail = backend.build(action, cfg, policy, quantity)
     except PolicyError as exc:
         logger.error("policy error building command for %s: %s", action, exc)
-        audit.record_execution(action, mode="none", outcome="error", error=str(exc))
+        audit.record_execution(action, mode="none", outcome="error", error=str(exc), ref=_ref)
         return ExecutionResult(action, "error", message=f"policy error: {exc}")
 
     if quantity is not None and resolved_qty is not None and int(quantity) != resolved_qty:
@@ -285,6 +315,7 @@ def execute_action(
             quantity=resolved_qty,
             command=argv,
             approved_by=approved_by,
+            ref=_ref,
         )
         return ExecutionResult(
             action, "dry_run", mode="dry_run", command=argv, quantity=resolved_qty, message=msg
@@ -307,7 +338,12 @@ def execute_action(
         rec = approvals.create_pending(action, argv, resolved_qty)
         _notify_pending(rec)
         audit.record_execution(
-            action, mode="none", outcome="awaiting_approval", quantity=resolved_qty, command=argv
+            action,
+            mode="none",
+            outcome="awaiting_approval",
+            quantity=resolved_qty,
+            command=argv,
+            ref=_ref,
         )
         msg = f"action {action!r} queued for approval (id {rec['id']})"
         logger.info(msg)
@@ -337,6 +373,7 @@ def execute_action(
             command=argv,
             approved_by=approved_by,
             error=msg,
+            ref=_ref,
         )
         return ExecutionResult(
             action,
@@ -376,6 +413,7 @@ def execute_action(
             stderr=_text(exc.stderr),
             approved_by=approved_by,
             error=msg,
+            ref=_ref,
         )
         return ExecutionResult(
             action,
@@ -398,6 +436,7 @@ def execute_action(
             command=argv,
             approved_by=approved_by,
             error=str(exc),
+            ref=_ref,
         )
         return ExecutionResult(
             action,
@@ -422,6 +461,7 @@ def execute_action(
         stderr=proc.stderr,
         approved_by=approved_by,
         error=None if outcome == "executed" else f"exit code {proc.returncode}",
+        ref=_ref,
     )
 
     if outcome == "executed" and backend.name == "docker" and resolved_qty is not None:
@@ -444,4 +484,135 @@ def execute_action(
         approved_by=approved_by,
         approval_id=_approval_id,
         message=msg,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# GitOps mode -- propose a pull request instead of touching running infra.
+# Never auto-merges. Fails closed (log + Slack + no action) on any problem.
+# --------------------------------------------------------------------------- #
+def _execute_gitops(action, cfg, policy, quantity, context, ref) -> ExecutionResult:
+    service = policy.get("target_service")
+    if not isinstance(service, str) or not service:
+        msg = "gitops mode requires a string 'target_service' in the policy"
+        logger.error(msg)
+        audit.record_execution(action, mode="gitops", outcome="error", error=msg, ref=ref)
+        notify(
+            f":warning: GitOps remediation could not be proposed: {msg}",
+            subject="AI DevOps Agent - GitOps remediation failed",
+        )
+        return ExecutionResult(action, "error", mode="gitops", message=msg)
+
+    emin, emax = _effective_bounds(policy)
+    delta = int(cfg.get("delta", 0))
+    top_gitops = policy.get("gitops") or {}
+    action_gitops = cfg.get("gitops") or {}
+    merged_gitops = {**top_gitops, **action_gitops}
+    on_existing = str(
+        action_gitops.get("on_existing_pr", top_gitops.get("on_existing_pr", "update"))
+    ).lower()
+
+    # Dry-run: describe the PR that would be proposed; open nothing.
+    if _dry_run_enabled():
+        want = quantity if quantity is not None else f"delta {delta:+d}"
+        msg = (
+            f"[DRY RUN] would propose a GitOps PR: scale {service} ({want}), "
+            f"bounds [{emin}, {emax}], on_existing_pr={on_existing}"
+        )
+        logger.info(msg)
+        audit.record_execution(
+            action,
+            mode="gitops",
+            outcome="dry_run",
+            command=[f"gitops:{service}"],
+            ref=ref,
+        )
+        return ExecutionResult(action, "dry_run", mode="gitops", message=msg)
+
+    # Rate limit -- cap PRs/hour just like live actions.
+    limit = _rate_limit(policy)
+    opened = audit.gitops_pr_count_since(3600)
+    if opened >= limit:
+        msg = (
+            f"rate limit reached ({opened}/{limit} GitOps PRs in the last hour); skipping {action}"
+        )
+        logger.warning(msg)
+        audit.record_execution(
+            action,
+            mode="gitops",
+            outcome="rate_limited",
+            command=[f"gitops:{service}"],
+            error=msg,
+            ref=ref,
+        )
+        return ExecutionResult(action, "rate_limited", mode="gitops", message=msg)
+
+    try:
+        from gitops import GitOpsExecutor
+
+        result = GitOpsExecutor().propose_change(
+            action=action,
+            service=service,
+            delta=delta,
+            target_replicas=quantity,
+            bounds=(emin, emax),
+            on_existing_pr=on_existing,
+            gitops_cfg=merged_gitops,
+            context=context,
+        )
+    except Exception as exc:  # GitOpsError or anything unexpected -> fail closed
+        expected = getattr(exc, "expected", False)  # branch protection etc.
+        logger.log(
+            logging.WARNING if expected else logging.ERROR,
+            "GitOps remediation not applied for %s: %s",
+            action,
+            exc,
+        )
+        audit.record_execution(
+            action,
+            mode="gitops",
+            outcome="error",
+            command=[f"gitops:{service}"],
+            error=str(exc),
+            ref=ref,
+        )
+        notify(
+            f":warning: GitOps remediation could not be proposed for `{service}`: {exc}",
+            subject="AI DevOps Agent - GitOps remediation failed",
+        )
+        return ExecutionResult(action, "error", mode="gitops", message=str(exc))
+
+    audit_outcome = result.outcome if result.outcome in audit.OUTCOMES else "error"
+    audit.record_execution(
+        action,
+        mode="gitops",
+        outcome=audit_outcome,
+        quantity=result.desired,
+        command=[f"gitops:{service}:{result.branch or '-'}"],
+        stdout=result.pr_url or "",
+        error=None if audit_outcome != "error" else result.message,
+        ref=ref,
+    )
+
+    if result.outcome in ("pr_opened", "pr_updated"):
+        verb = "opened" if result.outcome == "pr_opened" else "updated"
+        logger.info("GitOps PR %s for %s: %s", verb, service, result.pr_url)
+        notify(
+            f":inbox_tray: GitOps PR {verb} for `{service}` "
+            f"({result.current} -> {result.desired} replicas) - review & merge: {result.pr_url}",
+            subject="AI DevOps Agent - GitOps PR",
+        )
+    elif result.outcome == "pr_exists":
+        logger.info("GitOps: open PR already exists for %s (%s); skipped", service, result.pr_url)
+    elif result.outcome == "noop":
+        logger.info("GitOps: %s", result.message)
+
+    return ExecutionResult(
+        action,
+        result.outcome,
+        mode="gitops",
+        quantity=result.desired,
+        message=result.message,
+        pr_url=result.pr_url,
+        branch=result.branch,
     )
